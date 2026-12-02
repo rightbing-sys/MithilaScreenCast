@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
@@ -86,11 +87,19 @@ class ScreenCastService : Service() {
         }
         val notification = builder
             .setContentTitle("Mithila Screen Cast Active")
-            .setContentText("Streaming screen to TV on port $STREAM_PORT")
+            .setContentText("Streaming screen on port $STREAM_PORT")
             .setSmallIcon(android.R.drawable.ic_menu_share)
             .build()
 
-        startForeground(101, notification)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(
+                101,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            startForeground(101, notification)
+        }
     }
 
     private fun startStreaming(resultCode: Int, data: Intent) {
@@ -100,12 +109,20 @@ class ScreenCastService : Service() {
         val projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         mediaProjection = projectionManager.getMediaProjection(resultCode, data)
 
+        handlerThread = HandlerThread("MithilaCaptureThread").apply { start() }
+        val handler = Handler(handlerThread!!.looper)
+
+        // Android 14 requires registering a callback before createVirtualDisplay
+        mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() {
+                stopStreaming()
+                stopSelf()
+            }
+        }, handler)
+
         val width = 720
         val height = 1280
         val density = resources.displayMetrics.densityDpi
-
-        handlerThread = HandlerThread("MithilaCaptureThread").apply { start() }
-        val handler = Handler(handlerThread!!.looper)
 
         imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         virtualDisplay = mediaProjection?.createVirtualDisplay(
@@ -119,7 +136,6 @@ class ScreenCastService : Service() {
             handler
         )
 
-        // Start Local MJPEG HTTP Stream Server for Fire TV Receiver & Browser
         Thread {
             try {
                 serverSocket = ServerSocket(STREAM_PORT)
